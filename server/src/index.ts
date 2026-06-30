@@ -65,6 +65,89 @@ app.post('/api/v1/chat/stream', async (req, res) => {
   }
 });
 
+// POST /api/v1/screenplay/convert
+// SSE streaming screenplay conversion endpoint
+// Body: { text: string, style: 'movie' | 'tv' | 'stage' }
+app.post('/api/v1/screenplay/convert', async (req, res) => {
+  const { text, style = 'movie' } = req.body;
+
+  if (!text || typeof text !== 'string' || text.trim().length === 0) {
+    res.status(400).json({ error: 'text is required' });
+    return;
+  }
+
+  const stylePrompts: Record<string, string> = {
+    movie: '电影剧本',
+    tv: '电视剧剧本',
+    stage: '舞台剧剧本',
+  };
+
+  const styleName = stylePrompts[style] || '电影剧本';
+
+  const systemPrompt = `你是一位专业的编剧，擅长将小说改编为${styleName}格式。
+
+请将用户提供的小说内容转换为标准${styleName}格式，遵循以下规则：
+
+1. **场景描述**：用【场景X：地点/时间】格式标注每个场景
+2. **角色对白**：角色名居中，对白在下方，用引号包裹
+3. **动作/表情**：用括号标注，如（微笑）、（转身离开）
+4. **镜头语言**（仅电影/电视剧）：适当加入【特写】、【全景】、【闪回】等镜头提示
+5. **旁白**：用「旁白：」标注
+6. **保持原意**：忠实于原著情节，不添加新内容
+7. **分场景**：根据情节自然分段，每段一个场景
+
+输出格式示例：
+━━━━━━━━━━━━━━━━━━━━
+【场景一：咖啡馆/白天】
+
+（李明坐在靠窗的位置，手中握着一杯咖啡，神情紧张）
+
+「旁白：这是一个改变他命运的下午」
+
+李明：（低声）你终于来了。
+
+王芳：（推门而入，微笑）抱歉，路上堵车。
+━━━━━━━━━━━━━━━━━━━━
+
+请直接输出剧本内容，不要有多余解释。`;
+
+  // Set SSE headers
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, no-transform, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  try {
+    const customHeaders = HeaderUtils.extractForwardHeaders(req.headers as Record<string, string>);
+    const config = new Config();
+    const client = new LLMClient(config, customHeaders);
+
+    const messages = [
+      { role: 'system' as const, content: systemPrompt },
+      { role: 'user' as const, content: `请将以下小说内容转换为${styleName}格式：\n\n${text}` },
+    ];
+
+    const stream = client.stream(messages, {
+      model: 'doubao-seed-2-0-lite-260215',
+      temperature: 0.7,
+    });
+
+    for await (const chunk of stream) {
+      if (chunk.content) {
+        res.write(`data: ${JSON.stringify({ content: chunk.content.toString() })}\n\n`);
+      }
+    }
+
+    res.write('data: [DONE]\n\n');
+    res.end();
+  } catch (error) {
+    console.error('LLM streaming error:', error);
+    res.write(`data: ${JSON.stringify({ error: 'AI service error, please try again later' })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }
+});
+
 app.listen(port, () => {
   console.log(`Server listening at http://localhost:${port}/`);
 });
