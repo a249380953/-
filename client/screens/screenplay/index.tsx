@@ -8,6 +8,7 @@ import {
   StyleSheet,
   ActivityIndicator,
   Dimensions,
+  Platform,
 } from 'react-native';
 import { Screen } from '@/components/Screen';
 import { Ionicons } from '@expo/vector-icons';
@@ -51,12 +52,16 @@ export default function ScreenplayScreen() {
   const [isConverting, setIsConverting] = useState(false);
   const [viewMode, setViewMode] = useState<'input' | 'output'>('input');
   const sseRef = useRef<RNSSE | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const outputScrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
     return () => {
       if (sseRef.current) {
         sseRef.current.close();
+      }
+      if (abortRef.current) {
+        abortRef.current.abort();
       }
     };
   }, []);
@@ -75,50 +80,124 @@ export default function ScreenplayScreen() {
      * 接口：POST /api/v1/screenplay/convert
      * Body 参数：text: string, style: 'movie' | 'tv' | 'stage'
      */
-    const sse = new RNSSE(`${EXPO_PUBLIC_BACKEND_BASE_URL}/api/v1/screenplay/convert`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        text: inputText,
-        style: selectedStyle,
-      }),
+    const url = `${EXPO_PUBLIC_BACKEND_BASE_URL}/api/v1/screenplay/convert`;
+    const body = JSON.stringify({
+      text: inputText,
+      style: selectedStyle,
     });
 
-    sseRef.current = sse;
+    if (Platform.OS === 'web') {
+      // Web 端使用 fetch + ReadableStream
+      const abortController = new AbortController();
+      abortRef.current = abortController;
 
-    sse.addEventListener('message', (event) => {
-      if (event.data === '[DONE]') {
-        setIsConverting(false);
-        sse.close();
-        return;
-      }
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: abortController.signal,
+      })
+        .then(async (response) => {
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const reader = response.body?.getReader();
+          if (!reader) {
+            throw new Error('No reader');
+          }
+          const decoder = new TextDecoder();
+          let buffer = '';
 
-      try {
-        const data = JSON.parse(event.data as string);
-        if (data.content) {
-          setOutputText((prev) => prev + data.content);
-        }
-        if (data.error) {
-          setOutputText(`转换失败：${data.error}`);
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+
+            for (const line of lines) {
+              if (line.startsWith('data: ')) {
+                const data = line.slice(6);
+                if (data === '[DONE]') {
+                  setIsConverting(false);
+                  return;
+                }
+                try {
+                  const parsed = JSON.parse(data);
+                  if (parsed.content) {
+                    setOutputText((prev) => prev + parsed.content);
+                  }
+                  if (parsed.error) {
+                    setOutputText(`转换失败：${parsed.error}`);
+                    setIsConverting(false);
+                    return;
+                  }
+                } catch {
+                  // ignore parse errors
+                }
+              }
+            }
+          }
           setIsConverting(false);
-        }
-      } catch {
-        // ignore parse errors
-      }
-    });
+        })
+        .catch((err) => {
+          if (err.name !== 'AbortError') {
+            console.log('Fetch error:', err);
+            setOutputText('转换请求失败，请检查网络后重试');
+            setIsConverting(false);
+          }
+        });
+    } else {
+      // 移动端使用 react-native-sse
+      const sse = new RNSSE(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
 
-    sse.addEventListener('error', () => {
-      setOutputText('网络连接失败，请重试');
-      setIsConverting(false);
-    });
+      sseRef.current = sse;
+
+      sse.addEventListener('message', (event) => {
+        if (event.data === '[DONE]') {
+          setIsConverting(false);
+          sse.close();
+          return;
+        }
+
+        try {
+          const data = JSON.parse(event.data as string);
+          if (data.content) {
+            setOutputText((prev) => prev + data.content);
+          }
+          if (data.error) {
+            setOutputText(`转换失败：${data.error}`);
+            setIsConverting(false);
+          }
+        } catch {
+          // ignore parse errors
+        }
+      });
+
+      sse.addEventListener('error', (event) => {
+        console.log('SSE Error:', event);
+        setOutputText('转换请求失败，请检查网络后重试');
+        setIsConverting(false);
+      });
+    }
   };
 
   const handleStop = () => {
-    if (sseRef.current) {
-      sseRef.current.close();
-      sseRef.current = null;
+    if (Platform.OS === 'web') {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+    } else {
+      if (sseRef.current) {
+        sseRef.current.close();
+        sseRef.current = null;
+      }
     }
     setIsConverting(false);
   };
