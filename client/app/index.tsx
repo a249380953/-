@@ -1,1 +1,1 @@
-export { default } from '@/screens/screenplay';
+export { default } from '@/screens/video';

@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
-import { LLMClient, Config, HeaderUtils } from "coze-coding-dev-sdk";
+import { LLMClient, Config, HeaderUtils, VideoGenerationClient } from "coze-coding-dev-sdk";
+import type { Content } from "coze-coding-dev-sdk";
 
 const app = express();
 const port = process.env.PORT || 9091;
@@ -145,6 +146,69 @@ app.post('/api/v1/screenplay/convert', async (req, res) => {
     res.write(`data: ${JSON.stringify({ error: 'AI service error, please try again later' })}\n\n`);
     res.write('data: [DONE]\n\n');
     res.end();
+  }
+});
+
+// POST /api/v1/video/generate
+// Generate video from text prompt
+// Body: { prompt: string, duration?: number, ratio?: string, imageUrl?: string }
+app.post('/api/v1/video/generate', async (req, res) => {
+  const { prompt, duration = 5, ratio = '16:9', imageUrl } = req.body;
+
+  if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+    res.status(400).json({ error: 'prompt is required' });
+    return;
+  }
+
+  try {
+    const customHeaders = HeaderUtils.extractForwardHeaders(req.headers as Record<string, string>);
+    const config = new Config();
+    const client = new VideoGenerationClient(config, customHeaders);
+
+    // Build content array
+    const content: Content[] = [];
+
+    // If imageUrl is provided, use image-to-video mode
+    if (imageUrl) {
+      content.push({
+        type: 'image_url' as const,
+        image_url: { url: imageUrl },
+        role: 'first_frame' as const,
+      });
+    }
+
+    // Add text prompt
+    content.push({
+      type: 'text' as const,
+      text: prompt,
+    });
+
+    // Generate video
+    const response = await client.videoGeneration(content, {
+      model: 'doubao-seedance-1-5-pro-251215',
+      duration: duration,
+      ratio: ratio as '16:9' | '9:16' | '1:1',
+      resolution: '720p',
+    });
+
+    if (response.videoUrl) {
+      res.json({
+        success: true,
+        videoUrl: response.videoUrl,
+        taskId: response.response.id,
+      });
+    } else {
+      res.status(500).json({
+        success: false,
+        error: response.response.error_message || 'Video generation failed',
+      });
+    }
+  } catch (error) {
+    console.error('Video generation error:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Video generation failed',
+    });
   }
 });
 
